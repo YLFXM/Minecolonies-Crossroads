@@ -4,7 +4,7 @@ license="GPL-3.0"
 
 [[mods]]
 modId="rp_crossroads"
-version="1.0.0-fix.2"
+version="1.0.0-hotfix.3"
 displayName="MineColonies: Crossroads"
 authors="YLFXM"
 logoFile="icon.png"

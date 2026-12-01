@@ -95,7 +95,7 @@ Closing the window before confirming rolls back to unstarted the first time; an 
 
 ## Junctions and Grade Separations
 
-- A junction forms where the walkable areas of two roads actually overlap, and that stretch is forced flat and level. The automatic solver first follows the terrain slope, then compensates near the junction; if it cannot, it reports a planning conflict.
+- A junction forms where the walkable areas of two roads actually overlap, and that stretch is forced flat and level. The pavement is chosen **per junction** (higher tier first, then the main series, then the lower road UUID, so both sides agree); junctions already paved in an old save only change after one Repair. The automatic solver first follows the terrain slope, then compensates near the junction; if it cannot, it reports a planning conflict.
 - The same-level / overpass / underpass relation is stored per road pair and applies to both sides at once. Switching when the conditions are not met reports why and keeps the previous relation.
 - If you have no permission on a neighboring road, you can send a request from the panel: 2-second debounce, and no answer within 120 seconds counts as a refusal, with both sides notified. Once approved, both roads may change the shared platform height, and the approval lasts until the road is actually built.
 - Without approval the solver strictly avoids the neighboring road: for an overpass it yields to the neighbor's actual surface and tallest lamp, and for an underpass it keeps one block of its own foundation plus this road's lamp space.

@@ -374,13 +374,31 @@ public final class RoadCrossings {
         // Both sides therefore resolve the same winner: higher tier first, and
         // the main series wins a tier tie.
         final var neighbours=neighbors(level,plan);
-        // State and block entity together: a Domum block stores its material in the
-        // entity, so writing the state alone left every flat junction cell in the
-        // default colour (a brick that appears in no unit of either road).
-        final RoadJointWork.Cell pavement=junctionPavement(level,junctionDominant(plan,neighbours));
+        // One pavement PER JUNCTION, not per road: a road can meet a street at one
+        // end and a main road at the other, and the single "dominant" this used to
+        // compute painted both ends with the main road's gravel. Both sides of a
+        // junction still resolve the same winner (higherCanonical), so the two
+        // images agree cell for cell.
+        //
+        // The material travels with its block entity: a Domum block stores the
+        // material in the entity, so writing the state alone left every flat
+        // junction cell in the default colour.
+        final Map<UUID,RoadJointWork.Cell> pavements=new HashMap<>();
+        final Map<BlockPos,RoadPlan> pavementOwner=new HashMap<>();
+        final Map<BlockPos,RoadJointWork.Cell> pavementCell=new HashMap<>();
         for(var n:neighbours) {
             try { validate(plan,n); } catch(IllegalArgumentException ex) {issues.add(RoadNotices.reasonKey(ex));}
             var profile=RoadHeightProfile.of(n.model());
+            // Only a neighbour that really shares a walkable column may decide
+            // pavement; a recorded/bounds-only neighbour is still used for
+            // avoidance and clearance, just never for the material.
+            final RoadPlan pairDominant=!n.setting().layered() && walkMeets(plan,n.model())
+                    ? higherCanonical(plan,n.model()) : null;
+            if(pairDominant!=null)
+                Crossroads.LOGGER.info("Junction pavement: self={} pair={} dominant={} series={} level={} block={}",
+                        plan.id(),n.model().id(),pairDominant.id(),pairDominant.series(),pairDominant.unitLevel(),
+                        pavements.computeIfAbsent(n.model().id(),ignored -> junctionPavement(level,pairDominant)).state()
+                                .getBlock().builtInRegistryHolder().key().location());
             for(var info:out.getBlockInfoAsList()) {
                 var world=origin.offset(info.getPos());if(!n.body().contains(world.getX(),world.getZ())) continue;
                 int y=own.row(RoadAxisMath.alongOf(plan.axis(),world)).baseY();
@@ -399,13 +417,23 @@ public final class RoadCrossings {
                         write(out,info.getPos(),skip);
                 } else {
                     boolean walkCell=RoadCrossingGeometry.walk(n.model()).contains(world.getX(),world.getZ());
-                    if(y==otherY && world.getY()==y && walkCell)
-                        RoadJointWork.writeCell(out,info.getPos(),pavement);
+                    if(y==otherY && world.getY()==y && walkCell && pairDominant!=null) {
+                        // A three-way junction puts several peers on one cell; keep the
+                        // single best answer (tier > main > UUID) instead of letting
+                        // iteration order decide.
+                        final RoadPlan previous=pavementOwner.get(info.getPos());
+                        if(previous==null || higherCanonical(previous,pairDominant)==pairDominant) {
+                            pavementOwner.put(info.getPos(),pairDominant);
+                            pavementCell.put(info.getPos(),pavements.get(n.model().id()));
+                        }
+                    }
                     else if(n.applied()!=null && (info.getState().isAir() || RoadBlocks.isSolidFill(info.getState()))
                             && concreteAt(n.applied(),n.model(),world)) write(out,info.getPos(),skip);
                 }
             }
         }
+        // Written after every peer had a say, before the reserved cells are masked.
+        pavementCell.forEach((local,cell) -> RoadJointWork.writeCell(out,local,cell));
         for(var n:neighbours) {
             write(out,n.live().controllerPos().subtract(origin),skip);
             write(out,n.live().anchorPos().subtract(origin),skip);
@@ -419,28 +447,37 @@ public final class RoadCrossings {
         plan.planning().crossingIssue(String.join(" ",new LinkedHashSet<>(issues)));
     }
     /**
-     * Road whose units decide a shared junction cell.
-     *
-     * <p>Only flat junctions share cells; a layered crossing keeps each road on
-     * its own level, so it never enters this comparison. Ties inside the same
-     * series are already identical, so the first candidate stays.</p>
-     */
-    private static RoadPlan junctionDominant(final RoadPlan self,final List<Neighbor> neighbours) {
-        RoadPlan best=self;
-        for(final Neighbor n:neighbours) {
-            if(n.setting().layered()) continue;
-            if(n.model()!=null) best=higher(best,n.model());
-        }
-        return best;
-    }
-
-    /**
      * Which of two roads owns a shared junction cell.
      *
      * <p>Tier first, then series: the main series is the wider/heavier build and
      * wins a tier tie. Same tier and same series means both units are identical,
      * so either answer is the same cell.</p>
      */
+    /**
+     * Whether the two roads really share a walkable column.
+     *
+     * <p>Only such a neighbour may decide pavement: a road recorded as a neighbour
+     * because its bounds happen to touch, or because a junction row was written
+     * once, must not paint this road's junction with another series' material.</p>
+     */
+    public static boolean walkMeets(final RoadPlan a,final RoadPlan b) {
+        return a!=null && b!=null
+                && RoadCrossingGeometry.walk(a).intersect(RoadCrossingGeometry.walk(b))!=null;
+    }
+
+    /**
+     * Deterministic winner of a junction pair.
+     *
+     * <p>{@link #higher} answers "which unit is heavier", but on a tier+series tie it
+     * returns its first argument, so the two sides of one junction could disagree.
+     * The UUID breaks that tie the same way on both sides.</p>
+     */
+    public static RoadPlan higherCanonical(final RoadPlan a,final RoadPlan b) {
+        final RoadPlan heavier=higher(a,b);
+        if(a.unitLevel()!=b.unitLevel() || !a.series().equals(b.series())) return heavier;
+        return a.id().compareTo(b.id())<=0 ? a : b;
+    }
+
     public static RoadPlan higher(final RoadPlan a,final RoadPlan b) {
         if(b.unitLevel()>a.unitLevel()) return b;
         if(b.unitLevel()<a.unitLevel()) return a;

@@ -222,9 +222,33 @@ public final class RoadJointWork {
     /** Writes state and block entity together; a bare state silently drops a Domum material. */
     static void writeCell(Blueprint image,BlockPos local,Cell cell) {
         image.addBlockState(local,cell.state());var tile=cell.tile()==null ? null:cell.tile().copy();
-        if(tile!=null){tile.putInt("x",local.getX());tile.putInt("y",local.getY());tile.putInt("z",local.getZ());}
+        if(tile!=null){
+            // A tile entity without `id` cannot be constructed: the game logs
+            // "Skipping BlockEntity with id" and the cell renders as a bare block.
+            // For a Domum material that means the default colour, which is how a
+            // junction ended up in a brick no unit of either road contains.
+            if(tile.getString("id").isEmpty()){
+                tile.putString("id",blockEntityId(cell.state()));
+                if(tile.getString("id").isEmpty())tile=null;
+            }
+            if(tile!=null){tile.putInt("x",local.getX());tile.putInt("y",local.getY());tile.putInt("z",local.getZ());}
+        }
         image.getTileEntities()[local.getY()][local.getZ()][local.getX()]=tile;
     }
+    /** Registry name of the block entity a state would create, or {@code ""} when it has none. */
+    static String blockEntityId(final net.minecraft.world.level.block.state.BlockState state) {
+        if(state.getBlock() instanceof net.minecraft.world.level.block.EntityBlock holder) {
+            final var entity=holder.newBlockEntity(net.minecraft.core.BlockPos.ZERO,state);
+            if(entity!=null)return net.minecraft.core.registries.BuiltInRegistries.BLOCK_ENTITY_TYPE
+                    .getKey(entity.getType()).toString();
+        }
+        if(WARNED_TILE_BLOCKS.add(state.getBlock().builtInRegistryHolder().key().location().toString()))
+            Crossroads.LOGGER.warn("Junction cell copied a block entity with no id and {} has no block entity type",
+                    state.getBlock().builtInRegistryHolder().key().location());
+        return "";
+    }
+    /** One WARN per block, not per cell. */
+    private static final java.util.Set<String> WARNED_TILE_BLOCKS=java.util.concurrent.ConcurrentHashMap.newKeySet();
     /** Pair ghosts contain complete visible proposals, never a native work-order snapshot. */
     public static Blueprint preview(ServerLevel level,ServerPlayer player,RoadPlan proposed,UUID peerId) {
         RoadPlan live=RoadManager.get(level).get(peerId);

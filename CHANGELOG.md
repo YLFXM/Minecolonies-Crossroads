@@ -1,5 +1,33 @@
 # 更新记录
 
+## 1.0.0-hotfix.3 — 2026-12-01 交叉口材质按对铺设（临时方案）
+
+> 热修线 `hotfix/1.0.0-fix.2-junction`。交叉口所有权的重构（`surfaceA/B`、交叉口蓝图、`-m..n` 截断、协议 20）仍封存，本补丁只修材质归属与 TE 缺 id。
+
+### 修复
+
+- **一条路的所有路口共用一份铺装**：`decorate` 原先只算一次「本路主导路」的材质，整条路所有平路口都用它。于是一条街上任何一处挨着主路，其余只连街道的路口也会被铺成主路的砂砾（存档直证：沙洲街提案是 `dirt_path`，联合提交后变 `gravel`）。现在按**每个路口对**取材质：`higherCanonical(plan, peer)` 决定该对的胜者，胜者相同则两侧写入同一格，三方的共享格再按「等级 > main > UUID」取唯一答案。
+- **同等级同系列时两侧可能算出不同胜者**：`higher` 在平局时返回第一个参数，两侧调用会各执一词；新增 `higherCanonical` 用 UUID 字典序打破平局，保证 `pavementFor(a,b) == pavementFor(b,a)`。
+- **只被记录/仅 bounds 沾边的邻路不再决定材质**：新增 `walkMeets`，只有真正共享可走列的邻路才参与主导判定；避让、净空、灯避让仍用完整邻路集合，施工几何不变。
+- **交叉口 `TileEntity creation failed`**：`RoadJointWork.writeCell` 复制方块实体时若 `id` 为空，按方块类型推断 `BlockEntityType` 并写入注册名；推不出来就丢弃该实体并只 WARN 一次（按方块去重），不再每格刷屏、也不再把 Domum 材质写成默认色。
+
+### 新增
+
+- `Junction pavement: self=… pair=… dominant=… series=… level=… block=…` 每个路口对一行，排查材质来源不必再读源码。
+
+### 文档
+
+- `docs/代码结构与机制.md`：`RoadCrossings.decorate` 改「按对铺装 + 候选过滤 + 每对日志」，`RoadJointWork.writeCell` 补 TE id。
+- `docs/阡陌纵横-设计文档.md`：路口材质规则改「按路口对、等级 > 系列 > UUID」，注明旧世界需 Repair 才重铺。
+- `README.md` / `README.en.md`：交叉口材质说明补一句「按每个路口单独决定」。
+- `docs/阡陌纵横-实现进度.md` §4 换成本批 T112–T116；B2 遗留（绘制器模式、创造即时建造残留文件）继续挂着。
+
+### 验证
+
+- 构建通过（产物 `889,735 B` / sha256 `66D2677877D6…` / md5 `ad3b81b256047b0102961259e7228a6f`，协议 19 未变，存档字段未变）；`tests/run.ps1` 36 个程序 3869 条断言全绿（新增 `JunctionPavementRegression` 15 条）；`export_road_units.py --verify` 21 份单元全绿；`check_lang.py` 313/313/213。
+- 部署：dist / 客户端 / 服务端三处同哈希，两端只留 `rp_crossroads-1.0.0-hotfix.3.jar`。
+- 游戏内验收（2026-12-01）：T112（街道×街道 → `dirt_path`、无 TE 报错）、T113（街道×主路 → `gravel`）、T114（一条街两端分别连街道与主路，两个路口材质不同）、T115（旧世界保持原样、Repair 后更新）、T116（三方路口材质唯一）全部通过。
+
 ## 1.0.0-fix.2 — 2026-12-01 崩溃、灯距与蓝图命名（B1 + B2）
 
 ### 新增
