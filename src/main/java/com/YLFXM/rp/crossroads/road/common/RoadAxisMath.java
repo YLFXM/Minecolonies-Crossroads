@@ -64,6 +64,37 @@ public final class RoadAxisMath {
         return crossOf(plan.axis(), plan.anchorPos());
     }
 
+    /**
+     * Axis a pair of endpoints describes, or {@code null} when it describes none.
+     *
+     * <p>Two cells that share both coordinates (the same cell) or neither (a diagonal)
+     * cannot be a road; {@link com.YLFXM.rp.crossroads.road.RoadPlanBuilder} refuses
+     * them too. Shared <em>x</em> means the road runs along <em>z</em>.</p>
+     */
+    public static Direction.Axis pairAxis(final BlockPos a, final BlockPos b) {
+        if (a == null || b == null) return null;
+        final boolean sameX = a.getX() == b.getX(), sameZ = a.getZ() == b.getZ();
+        if (sameX == sameZ) return null;
+        return sameX ? Direction.Axis.Z : Direction.Axis.X;
+    }
+
+    /**
+     * Whether the anchor column sits inside the A/B span and on their cross line.
+     *
+     * <p>This is the pure form of the rule the server applies before it builds
+     * ({@code RoadPlanBuilder}: anchor inside the interval and on the AB line). The
+     * client needs it before it assembles a temporary plan: a selection on one side of
+     * the anchor describes no road, and profiling it throws on the render thread.</p>
+     */
+    public static boolean anchorInsideSpan(final Direction.Axis axis, final BlockPos anchor,
+                                           final BlockPos a, final BlockPos b) {
+        if (axis == null || anchor == null || a == null || b == null) return false;
+        final int lo = Math.min(alongOf(axis, a), alongOf(axis, b));
+        final int hi = Math.max(alongOf(axis, a), alongOf(axis, b));
+        final int at = alongOf(axis, anchor);
+        return at >= lo && at <= hi && crossOf(axis, anchor) == crossOf(axis, a);
+    }
+
     private RoadAxisMath() {
     }
 }

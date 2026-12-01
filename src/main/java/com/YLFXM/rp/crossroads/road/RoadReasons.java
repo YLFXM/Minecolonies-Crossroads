@@ -46,7 +46,7 @@ public final class RoadReasons {
     static {
         // Blueprint generation.
         exact("The generated blueprint was empty.", "empty_blueprint");
-        exact("No bundled road unit matches this plan's style, variant and width.", "no_unit");
+        exact("No bundled road unit matches this plan's series, style and width.", "no_unit");
         exact("Select road endpoints first.", "no_endpoints");
         exact("Road foundation, stairs or lamps exceed this world's build height.", "height_limit");
         exact("Generated road blueprint exceeds the permitted volume.", "volume_limit");
@@ -99,10 +99,37 @@ public final class RoadReasons {
 
         // Endpoints and relation changes.
         exact("Endpoints must share exactly one coordinate (x or z).", "endpoints_axis");
+        // Replanning says the same thing about an existing road: the pair no longer
+        // matches the axis it was built on, or it moved off the original line. Both
+        // used to reach the player as "internal error, see the log".
+        exact("This road cannot change axis; keep the same x or z as before.", "endpoints_axis");
+        exact("This road cannot move sideways; keep the original road line.", "endpoints_off_line");
+        exact("Select two endpoints first.", "no_endpoints");
         exact("Road anchor is outside the endpoint interval.", "anchor_outside");
         exact("Road anchor must lie on the AB line.", "anchor_off_line");
         exact("Invalid relation change.", "invalid_mode");
         exact("Same-level junction changes require the neighbor's approval.", "needs_approval");
+        exact("These roads do not overlap.", "no_overlap");
+        exact("The roads no longer overlap.", "no_overlap");
+        exact("The other road is unavailable or cannot be managed.", "peer_unavailable");
+        exact("Both roads must be editable and authorized to change their shared platform.",
+                "platform_needs_approval");
+        exact("Both roads must be editable to change their shared platform.", "platform_needs_edit");
+        exact("A shared platform requires a same-level junction.", "platform_needs_same_level");
+        exact("The crossing height cannot be edited now.", "crossing_height_locked");
+        exact("The foreign road cannot be modified without consent.", "needs_approval");
+        exact("Could not regenerate the road proposal.", "proposal_regen_failed");
+        exact("A road builder order requires management permission in its controller's colony.",
+                "builder_permission");
+        exact("Not an interrupted native operation", "not_interrupted");
+
+        // Geometry invariants. Rare, but they surface through generation and repair,
+        // where "internal error" hides the one thing worth knowing.
+        exact("Empty footprint", "empty_footprint");
+        exact("Rect needs four bounds", "rect_bounds");
+        exact("Invalid bridge span.", "invalid_bridge_span");
+        exact("Invalid crossing order", "invalid_crossing_order");
+        exact("Oversized terrain profile", "oversized_profile");
 
         // Crossing consent and repair.
         exact("Road removed.", "road_removed");

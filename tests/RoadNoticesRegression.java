@@ -145,7 +145,7 @@ public final class RoadNoticesRegression {
                 .getDeclaredMethod("reasonKey", Throwable.class);
         reasonKey.setAccessible(true);
         check("rp_crossroads.reason.no_unit".equals(reasonKey.invoke(null,
-                        new IllegalArgumentException("No bundled road unit matches this plan's style, variant and width."))),
+                        new IllegalArgumentException("No bundled road unit matches this plan's series, style and width."))),
                 "a mapped failure renders its reason key");
         check("rp_crossroads.reason.internal".equals(reasonKey.invoke(null,
                         new IllegalArgumentException("something nobody mapped"))),

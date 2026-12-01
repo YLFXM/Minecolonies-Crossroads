@@ -59,16 +59,11 @@ import net.minecraft.world.level.block.state.BlockState;
 public final class TerrainOrders {
     /** Sub-path inside the structure pack, next to the road blueprints. */
     private static final String ROOT = "generated";
-    private static final String PREFIX = "terrain_";
-
-    /**
-     * Blueprints this player created and that are still on disk.
-     *
-     * <p>Per player on purpose: applying a road or binding the wand to another
-     * controller only clears the files of the player who did it, never a
-     * neighbour's pending order.</p>
-     */
-    private static final Map<UUID, List<String>> CREATED = new ConcurrentHashMap<>();
+    /** Dig and fill stems, so the build tool says which action the entry performs. */
+    private static final String DIG_PREFIX = "dig-";
+    private static final String FILL_PREFIX = "fill-";
+    /** File names are capped here; the native list truncates them anyway. */
+    private static final int MAX_STEM = 48;
 
     /**
      * One prepared selection waiting for the player to place it in the native tool.
@@ -140,9 +135,21 @@ public final class TerrainOrders {
         // the subtraction keeps it right even if that ordering ever goes away.
         final Blueprint blueprint = solidBlueprint(sizeX, sizeY, sizeZ, filler, level);
         blueprint.setCachePrimaryOffset(a.subtract(min));
-        final String file = PREFIX + UUID.randomUUID() + ".blueprint";
-        final String relative = ROOT + "/" + file;
-        final Path path = CustomRoadPack.packRoot(level.getServer()).resolve(ROOT).resolve(file);
+        // The name is the selection itself, in the order the player clicked: the
+        // build tool shows it verbatim, so a uuid or a "terrain_" prefix is noise
+        // the player can neither read nor check. Re-preparing the same box
+        // overwrites the same file, which is what "one order, one entry" means.
+        final String relative = ROOT + "/" + stem(a, b, fill) + ".blueprint";
+        // Re-issuing the same box would collide with the live order: MineColonies'
+        // WorkManager removes an existing order when a new one has the same
+        // position, structure path and pack, so the queued build would vanish
+        // without a word. Deterministic file names made that reachable (the old
+        // uuid stem gave every attempt its own path), so refuse here instead.
+        if (ordered(relative)) {
+            RoadNotices.chat(player, null, "terrain_ordered", "rp_crossroads.terrain.already_ordered");
+            return null;
+        }
+        final Path path = CustomRoadPack.packRoot(level.getServer()).resolve(relative);
         try {
             Files.createDirectories(path.getParent());
             NbtIo.writeCompressed(BlueprintUtil.writeBlueprintToNBT(blueprint), path);
@@ -156,11 +163,19 @@ public final class TerrainOrders {
 
         final Prepared prepared = new Prepared(UUID.randomUUID(), relative, min,
                 sizeX, sizeY, sizeZ, fill, version, BlueprintUtil.writeBlueprintToNBT(blueprint));
-        final Prepared previous = PENDING.put(player.getUUID(), prepared);
-        if (previous != null) {
-            deleteQuietly(CustomRoadPack.packRoot(level.getServer()).resolve(previous.relative()));
-        }
-        CREATED.computeIfAbsent(player.getUUID(), ignored -> new ArrayList<>()).add(relative);
+        // The previous preparation is kept on purpose: the player may still have it
+        // open in the build tool, and rewriting the same box already replaced that
+        // file. Deleting it here is what used to leave a restart with a file nobody
+        // could name.
+        PENDING.put(player.getUUID(), prepared);
+        final RoadManager manager = ledger(level.getServer());
+        final RoadManager.TerrainEntry existing = manager.terrain(relative);
+        manager.putTerrain(new RoadManager.TerrainEntry(player.getUUID(), relative, min,
+                sizeX, sizeY, sizeZ, fill,
+                // Re-preparing the same box must not reset its age, or a player could
+                // keep an unused file alive forever by clicking again.
+                existing != null ? existing.createdDay() : currentDay(level),
+                RoadManager.TerrainState.PREPARED));
         Crossroads.LOGGER.info("Terrain {} prepared: {}x{}x{} at {} by {}",
                 fill ? "fill" : "dig", sizeX, sizeY, sizeZ, min, player.getName().getString());
         return prepared;
@@ -189,36 +204,77 @@ public final class TerrainOrders {
     }
 
     /**
-     * Deletes terrain blueprints whose work order already exists.
+     * Advances the ledger: marks ordered blueprints, removes finished and expired ones.
      *
-     * <p>The order carries its own copy of the blueprint, so the file only has to
-     * survive until a builder is assigned. Cancelling never creates an order, so a
-     * cancelled selection keeps its file — which is what "cancel keeps the
-     * blueprint" means here.</p>
+     * <p>Every decision is taken from the ledger's own {@code path}, never from a
+     * prefix scan: {@code generated/} also holds road blueprints, and a prefix
+     * sweep would eventually eat one of them.</p>
      *
-     * <p>Creative placement creates no order at all; those files are cleared when
-     * the player prepares another selection, applies a road blueprint, or rebinds
-     * the wand.</p>
+     * <p>{@code ORDERED} is what separates "the builder has it" from "nobody picked
+     * it up yet". Deleting on "no order references it" alone would remove a
+     * blueprint the player is still placing, so a file is only removed after it has
+     * been seen in an order at least once.</p>
      */
     public static void sweep(final MinecraftServer server) {
-        if (CREATED.isEmpty()) {
-            return;
-        }
-        for (final Map.Entry<UUID, List<String>> entry : CREATED.entrySet()) {
-            final List<String> kept = new ArrayList<>();
-            for (final String relative : entry.getValue()) {
-                if (ordered(relative)) {
-                    deleteQuietly(CustomRoadPack.packRoot(server).resolve(relative));
-                } else {
-                    kept.add(relative);
+        final RoadManager manager = ledger(server);
+        prune(CustomRoadPack.packRoot(server), manager, TerrainOrders::ordered,
+                currentDay(server.overworld()), Config.terrainBlueprintTtlDays());
+        // A pending selection whose row is gone must not come back in the tool.
+        final java.util.Set<String> live = new java.util.HashSet<>();
+        manager.terrain().forEach(entry -> live.add(entry.path()));
+        PENDING.values().removeIf(prepared -> !live.contains(prepared.relative()));
+    }
+
+    /**
+     * The whole expiry/cleanup rule, with the level, the clock and "is it ordered"
+     * supplied by the caller.
+     *
+     * <p>Split out so the rule can be exercised against a temporary directory: the
+     * interesting part is which rows survive one pass, and that does not need a
+     * running server.</p>
+     *
+     * @return how many files were removed
+     */
+    static int prune(final Path root, final RoadManager manager,
+                     final java.util.function.Predicate<String> ordered,
+                     final long today, final int ttl) {
+        int removed = 0;
+        for (final RoadManager.TerrainEntry entry : manager.terrain()) {
+            final Path path = root.resolve(entry.path());
+            if (!Files.isRegularFile(path)) {
+                // The file is the blueprint; a row without it can only be stale.
+                manager.removeTerrain(entry.path());
+                Crossroads.LOGGER.warn("Terrain blueprint {} is gone; dropping its ledger row", entry.path());
+                continue;
+            }
+            if (entry.state() == RoadManager.TerrainState.PREPARED) {
+                if (ordered.test(entry.path())) {
+                    manager.putTerrain(entry.withState(RoadManager.TerrainState.ORDERED));
+                    continue;
                 }
+                // Day granularity on purpose: a blueprint prepared late in a day must
+                // not expire the next morning just because ticks ran out.
+                if (ttl > 0 && today - entry.createdDay() > ttl) {
+                    removed += remove(root, manager, entry,
+                            "expired after " + (today - entry.createdDay()) + " day(s)");
+                }
+                continue;
             }
-            if (kept.isEmpty()) {
-                CREATED.remove(entry.getKey());
-            } else {
-                CREATED.put(entry.getKey(), kept);
+            if (entry.state() == RoadManager.TerrainState.ORDERED && !ordered.test(entry.path())) {
+                removed += remove(root, manager, entry, "work order finished");
             }
         }
+        return removed;
+    }
+
+    /** Reaches {@code DONE}: deletes the file and the row. */
+    private static int remove(final Path root, final RoadManager manager,
+                              final RoadManager.TerrainEntry entry, final String why) {
+        manager.putTerrain(entry.withState(RoadManager.TerrainState.DONE));
+        deleteQuietly(root.resolve(entry.path()));
+        manager.removeTerrain(entry.path());
+        Crossroads.LOGGER.info("Terrain blueprint {} removed ({})", entry.path(), why);
+        return 1;
     }
 
     /** True when some colony holds an order pointing at this pack path. */
@@ -236,28 +292,90 @@ public final class TerrainOrders {
     }
 
     /**
-     * Removes this player's terrain blueprints.
+     * Removes this player's terrain blueprints and ledger rows.
      *
      * <p>Called when a road blueprint is applied and when the wand is bound to
      * another road: at that point the player has moved on, and the file is no
-     * longer needed — the order already carries its own copy.</p>
+     * longer needed - the order already carries its own copy.</p>
      */
     public static void clearFor(final MinecraftServer server, final UUID player) {
         PENDING.remove(player);
-        final List<String> files = CREATED.remove(player);
-        if (files == null || files.isEmpty()) {
-            return;
-        }
-        final Path root = CustomRoadPack.packRoot(server).resolve(ROOT);
+        final RoadManager manager = ledger(server);
+        final Path root = CustomRoadPack.packRoot(server);
         int removed = 0;
-        for (final String relative : files) {
-            final Path path = root.resolve(relative.substring(ROOT.length() + 1));
-            if (deleteQuietly(path)) {
+        for (final RoadManager.TerrainEntry entry : manager.terrain()) {
+            if (!entry.player().equals(player)) {
+                continue;
+            }
+            if (deleteQuietly(root.resolve(entry.path()))) {
                 removed++;
             }
+            manager.removeTerrain(entry.path());
         }
         if (removed > 0) {
             Crossroads.LOGGER.info("Cleared {} terrain blueprint(s) for {}", removed, player);
+        }
+    }
+
+    /**
+     * File stem of one selection: {@code dig-/fill-} plus both corners.
+     *
+     * <p>Corner order follows the player's clicks, not {@link #anchor}: the two
+     * corners are what the player saw while dragging, and a name that reorders them
+     * would not match the box on screen. Negative coordinates keep their sign
+     * ({@code dig--12_64_5--8_70_9}).</p>
+     */
+    public static String stem(final BlockPos a, final BlockPos b, final boolean fill) {
+        final String name = (fill ? FILL_PREFIX : DIG_PREFIX) + xyz(a) + "-" + xyz(b);
+        // Truncation never eats the prefix: the tool has to tell a dig from a fill
+        // even when the box sits at the edge of the world.
+        return name.length() <= MAX_STEM ? name : name.substring(0, MAX_STEM);
+    }
+
+    private static String xyz(final BlockPos pos) {
+        return pos.getX() + "_" + pos.getY() + "_" + pos.getZ();
+    }
+
+    /** Day counter of a level; expiry is day-granular, so ticks never enter the ledger. */
+    public static long currentDay(final ServerLevel level) {
+        return level.getDayTime() / 24000L;
+    }
+
+    /** Terrain blueprints are global (one pack per save), so the overworld owns the ledger. */
+    private static RoadManager ledger(final MinecraftServer server) {
+        return RoadManager.get(server.overworld());
+    }
+
+    /**
+     * Rebuilds the in-memory pending selections from the ledger after a restart.
+     *
+     * <p>The blueprint NBT is read from the file on demand, never stored in the save:
+     * the file is the blueprint, and a second copy would be the thing that drifts. A
+     * row whose file is gone is dropped here as well as in {@link #sweep}, because a
+     * player must never be offered a box that cannot load.</p>
+     */
+    public static void restore(final MinecraftServer server, final long packVersion) {
+        final RoadManager manager = ledger(server);
+        final Path root = CustomRoadPack.packRoot(server);
+        final List<RoadManager.TerrainEntry> rows = new ArrayList<>(manager.terrain());
+        // Oldest first, so the newest preparation of a player wins the PENDING slot.
+        rows.sort(java.util.Comparator.comparingLong(RoadManager.TerrainEntry::createdDay));
+        for (final RoadManager.TerrainEntry entry : rows) {
+            final Path path = root.resolve(entry.path());
+            if (!Files.isRegularFile(path)) {
+                manager.removeTerrain(entry.path());
+                Crossroads.LOGGER.warn("Terrain blueprint {} vanished before restore; dropping it", entry.path());
+                continue;
+            }
+            try {
+                final CompoundTag tag = NbtIo.readCompressed(path,
+                        net.minecraft.nbt.NbtAccounter.unlimitedHeap());
+                PENDING.put(entry.player(), new Prepared(UUID.randomUUID(), entry.path(), entry.min(),
+                        entry.sizeX(), entry.sizeY(), entry.sizeZ(), entry.fill(), packVersion, tag));
+            } catch (final IOException ex) {
+                Crossroads.LOGGER.warn("Could not read terrain blueprint {}; dropping it", entry.path(), ex);
+                manager.removeTerrain(entry.path());
+            }
         }
     }
 

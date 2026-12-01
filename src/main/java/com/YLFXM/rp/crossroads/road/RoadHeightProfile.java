@@ -75,6 +75,23 @@ public final class RoadHeightProfile {
         return type==CellType.STAIR_DOWN ? forward.getOpposite() : forward;
     }
     /**
+     * Lenient counterpart of {@link #of(RoadPlan)}: empty when the plan cannot carry a
+     * profile (its anchor sits outside the endpoints, or its anchor row is not flat).
+     *
+     * <p>{@code of} keeps throwing on purpose: every server-side caller treats a bad
+     * plan as a defect and reports it. The client is the one caller that profiles
+     * selections the player is still assembling, so it asks this form instead and
+     * simply shows no ghost.</p>
+     */
+    public static java.util.Optional<RoadHeightProfile> tryOf(final RoadPlan plan) {
+        try {
+            return java.util.Optional.of(of(plan));
+        } catch (final IllegalArgumentException ex) {
+            return java.util.Optional.empty();
+        }
+    }
+
+    /**
      * Shape fingerprint for the ghost: what the road looks like, not what was bookkept.
      *
      * <p>The planning revision moves for things no ghost can show — a planner id, an
@@ -83,10 +100,17 @@ public final class RoadHeightProfile {
      * revision every second the two fed each other: the ghost was cleared and rebuilt
      * about twice a second and never settled. Row types and per-row surface heights are
      * the whole visible shape, so they are the whole key.</p>
+     *
+     * <p>A plan whose anchor is outside its endpoints has no rows to fingerprint; it
+     * contributes a placeholder instead of throwing. Callers include neighbouring roads,
+     * and one malformed neighbour must not take the preview of the road being edited
+     * down with it.</p>
      */
     public static String editSignature(final RoadPlan plan) {
-        final java.lang.StringBuilder heights=new java.lang.StringBuilder();
-        for(final var row:of(plan).rows()) heights.append(row.baseY()).append(',');
+        final java.lang.StringBuilder heights = new java.lang.StringBuilder();
+        final var profile = tryOf(plan);
+        if (profile.isEmpty()) heights.append('-');
+        else for (final var row : profile.get().rows()) heights.append(row.baseY()).append(',');
         return plan.travelDir()+":"+new java.util.TreeMap<>(plan.rowOverrides())+":"
                 +new java.util.TreeMap<>(plan.pendingRows())+":"+heights;
     }

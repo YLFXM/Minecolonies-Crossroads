@@ -597,12 +597,35 @@ public final class Network {
             // Click order must not decide which end is A: snap the pair to the
             // stored orientation so travelDir — and with it the edited-cell
             // frame — stays put.
-            final BlockPos[] ends = orientEndpoints(old, payload.a(), payload.b());
-            final BlockPos a = ends[0];
-            final BlockPos b = ends[1];
+            //
+            // Only a PLAN may pick its endpoints from the payload. Every other mode
+            // (lamp spacing, mirror, tier) rebuilds this plan's own geometry, so it
+            // takes the plan's own pair: the panel's A/B is the Wand's working copy
+            // and may still describe another road, which is exactly how a built road
+            // ended up refusing every settings change with "cannot change axis".
+            final boolean planMode = mode == RoadPlacementMode.PLAN;
+            final BlockPos[] source = planMode
+                    ? new BlockPos[]{payload.a(), payload.b()}
+                    : RoadReplanning.settingsEndpoints(old);
+            if (!planMode) {
+                Crossroads.LOGGER.debug("Road configure: road={} mode={} planA={} planB={} payloadA={} payloadB={}",
+                        old.id(), mode, source == null ? "-" : source[0], source == null ? "-" : source[1],
+                        payload.a(), payload.b());
+            }
+            final BlockPos[] ends = source == null ? null : orientEndpoints(old, source[0], source[1]);
+            final BlockPos a = ends == null ? null : ends[0];
+            final BlockPos b = ends == null ? null : ends[1];
+            final boolean withEndpoints = planMode ? payload.hasEndpoints() : a != null && b != null;
+            if (!planMode && !withEndpoints) {
+                // A settings change must never invent geometry (the length path would
+                // build a one-block stub), so say what is missing and keep the plan.
+                RoadNotices.actionBar(player, "rp_crossroads.select.endpoints_first");
+                Crossroads.LOGGER.info("Road configure refused: road={} has no endpoints to rebuild from", old.id());
+                return;
+            }
 
             final Direction facing = old != null ? old.controllerFacing()
-                    : (payload.hasEndpoints() ? directionBetween(a, b) : Direction.NORTH);
+                    : (withEndpoints ? directionBetween(a, b) : Direction.NORTH);
             final BlockPos anchorPos = old != null ? old.anchorPos() : controllerPos;
             final String pack = old != null ? old.pack() : com.YLFXM.rp.crossroads.CustomRoadPack.STYLE_PACK;
             final String variant = old != null ? old.variant()
@@ -611,7 +634,7 @@ public final class Network {
             final boolean mirror = payload.mirror();
 
             try {
-                RoadReplanning.validate(old, payload.hasEndpoints() ? a : null, payload.hasEndpoints() ? b : null);
+                RoadReplanning.validate(old, withEndpoints ? a : null, withEndpoints ? b : null);
             } catch (final IllegalArgumentException ex) {
                 player.displayClientMessage(RoadNotices.reason(ex), false);
                 Crossroads.LOGGER.info("Road configure refused: {}", ex.getMessage());
@@ -623,7 +646,7 @@ public final class Network {
             final RoadPlan plan;
             final int intersections;
             try {
-                if (payload.hasEndpoints()) {
+                if (withEndpoints) {
                     final RoadPlanBuilder.Result result = RoadPlanBuilder.build(level, anchorPos,
                             payload.controllerPos(), facing, a, b, pack, variant,
                             width, Math.min(2, width), effectiveWidthSide, lampSpacing);

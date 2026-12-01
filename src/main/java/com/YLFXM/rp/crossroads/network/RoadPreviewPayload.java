@@ -28,11 +28,14 @@ import net.minecraft.resources.ResourceLocation;
 
 /**
  * Server answer to {@link RequestRoadPreviewPayload}: the blueprint the current
- * selection would build, plus the world position of its origin.
+ * selection would build, plus the world cell its primary block sits on.
  *
  * <p>The blueprint is the very one the build tool will get, so the preview
- * cannot drift from what actually gets placed. The origin is computed here for
- * the same reason — the client must not re-derive it.</p>
+ * cannot drift from what actually gets placed. The primary cell is computed here
+ * for the same reason — the client must not re-derive it. It has to be the cell
+ * the image was authored against ({@code blueprintAnchor - primaryOffset} is the
+ * image's minimum corner): a stale value moves every ghost block by the same
+ * delta, which reads as the road sliding sideways.</p>
  */
 public record RoadPreviewPayload(CompoundTag blueprint,
                                  BlockPos origin,
