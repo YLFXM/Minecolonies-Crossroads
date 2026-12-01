@@ -46,6 +46,50 @@ import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
  */
 @EventBusSubscriber(modid = Crossroads.MODID, value = Dist.CLIENT)
 public final class ClientRoadRenderer {
+    /** Last preview failure already reported, so one bad selection logs one line. */
+    private static String lastPreviewFailure;
+
+    /**
+     * Preview for this frame, or {@code null} when it cannot be built.
+     *
+     * <p>This subscriber runs every frame on the render thread. An exception escaping
+     * it does not skip a frame — it ends the client (NeoForge rethrows from
+     * {@code EventBus.post}), and a selection the player is still assembling can
+     * legitimately fail to describe a road. The preview already answers "no ghost" by
+     * returning {@code null}, so every failure is mapped to that instead.</p>
+     *
+     * <p>Only {@link IllegalArgumentException} is caught: that is the shape all the
+     * "this selection is not a road" refusals take ({@code RoadHeightProfile},
+     * {@code RoadPlanBuilder}). Anything else is a real defect and must still surface
+     * instead of being hidden behind an empty frame.</p>
+     */
+    private static RoadPlan safePreviewPlan() {
+        try {
+            return com.YLFXM.rp.crossroads.client.ClientRoadPreview.plan();
+        } catch (final IllegalArgumentException ex) {
+            com.YLFXM.rp.crossroads.client.ClientRoadPreviewRenderer.clear();
+            if (notePreviewFailure(ex)) {
+                Crossroads.LOGGER.warn("Road preview skipped: {}", ex.getMessage(), ex);
+            }
+            return null;
+        }
+    }
+
+    /**
+     * Reports one preview failure, at most once per distinct message.
+     *
+     * <p>Public and pure so the regression can exercise the "only once" rule without a
+     * render event.</p>
+     *
+     * @return true when this failure differs from the last reported one
+     */
+    public static boolean notePreviewFailure(final Throwable failure) {
+        final String key = failure.getClass().getSimpleName() + ": " + failure.getMessage();
+        if (key.equals(lastPreviewFailure)) return false;
+        lastPreviewFailure = key;
+        return true;
+    }
+
     @SubscribeEvent
     public static void onRenderLevelStage(final RenderLevelStageEvent event) {
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_TRANSLUCENT_BLOCKS) {
@@ -56,7 +100,7 @@ public final class ClientRoadRenderer {
         if (minecraft.player == null || minecraft.level == null) {
             return;
         }
-        final RoadPlan preview = com.YLFXM.rp.crossroads.client.ClientRoadPreview.plan();
+        final RoadPlan preview = safePreviewPlan();
         com.YLFXM.rp.crossroads.client.ClientRoadPreviewRenderer.updateRange();
         final String mode = com.YLFXM.rp.crossroads.client.ClientRoadPreview.mode();
         final List<RoadPlan> plans = new ArrayList<>();

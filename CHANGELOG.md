@@ -1,5 +1,43 @@
 # 更新记录
 
+## 1.0.0-fix.2 — 2026-12-01 崩溃、灯距与蓝图命名（B1 + B2）
+
+### 新增
+
+- **挖填蓝图的持久台账**：`generated/` 里的挖填蓝图原先只活在内存索引里，重启后文件还在、索引没了——玩家准备好的选区取不回来，也没有人能清理它。现在 `RoadManager` 的 SavedData 里多了一张 `terrain` 表（玩家、包内路径、最小角、尺寸、挖/填、创建天数、`PREPARED`/`ORDERED`），文件仍是蓝图本体、NBT 不入存档。生命周期：派单写 `PREPARED` → 首次发现某殖民地工单引用它改为 `ORDERED`（文件保留到施工完成）→ 工单消失才走 `DONE`（删文件与行）；未下单的按 `currentDay - createdDay > terrainBlueprintTtlDays`（默认 7 天，`0` 不过期）清理，天数取自 `level.getDayTime()/24000`，不用 tick。重启时 `TerrainOrders.restore` 按台账重建 `PENDING`，文件缺失则清掉该行并记 WARN。`sweep` 改为一律按台账里的相对路径精确删，不再前缀扫描；`prepare` 也不再删除上一张没用上的蓝图。清理规则抽成不依赖 level 的 `prune`，由回归直接驱动。
+- **`terrainBlueprintTtlDays` 配置**：未下单挖填蓝图的保管天数，默认 7。
+
+### 修复
+
+- **初始蓝图改名与旧文件迁移**：`initial/road.blueprint` → `initial/anchor.blueprint`。建筑工具里显示的就是文件名，而 "road" 读起来像一条已经建好的路。`writeControllerBlueprint` 同时改文件名、`schematicName` 与方块实体的 `blueprintDataProvider.path`；`RoadAnchorSurvivalHandler.isOurAnchorBlueprint` 只认新名，否则生存模式放置初始蓝图不再被接管。启动时写完新文件后删除旧文件，删成功则包 revision 抬一次，让持有旧副本的客户端必定重收；删除失败只 WARN，不阻断启动。
+- **重复派同一选区不再静默吞掉已有工单**：确定性命名后，同一选区每次派单都是同一路径；原版 `WorkManager.addWorkOrder` 按「同位置 + 同 structurePath + 同 pack」判定重复并 `removeWorkOrder` 掉旧单，排队中的施工会无声消失（旧名带 uuid，每次路径不同，所以以前不会撞）。现在 `prepare` 在写盘前先看该路径是否仍被工单引用，命中就提示「这张选区已经有施工工单了」并直接返回，既不重写文件也不 `install`。
+- **挖填蓝图改按选区命名**：`terrain_<uuid>` → `dig-/fill-<xA_yA_zA>-<xB_yB_zB>`，坐标按玩家点选顺序、负号保留、超 48 字符截断（前缀不丢）。同一选区再派一次覆盖同一文件，列表里不会出现两份。
+
+### 命名（本批确认，不改）
+
+- **道路蓝图文件名保持不变**：仍是 `<净化路名>-<4字母><等级>`。那 4 个字母取自 road UUID（a–j 表 0–9、k–p 表 a–f），是 `blueprintBase` 去数字、截 32、替换非法字符之后唯一的去重手段——`2号街`/`3号街` 这类编号兜底名与超长英文名归一化后都会撞车；它天然无数字，不影响装饰控制器的等级解析。本批只核对「没有第二处绕过 `RoadNames.fileName/filePath` 自行拼名字」，未改规则。
+
+### 修复（B1，承前）
+
+- **DRAFT 阶段在同一侧误选 A 会让客户端崩溃**：道路计划处于 DRAFT 时不校验选点位置，普通左键永远写 A；在 B 旁边按一下左键，A 就落到 B 同侧，锚点被甩到 A/B 区间之外。服务端一向把这种选择当作「不可建」并静默丢弃，但 0.3.6 起客户端要按该选择算幽灵指纹（逐行路面高度），积分时抛 `Road anchor must be inside the endpoints`；这个异常发生在 `RenderLevelStageEvent` 回调里、每帧一次，穿出 `EventBus.post` 后直接把客户端打到崩溃。现在三层收敛：`ClientRoadPreview` 组临时计划前先校验「锚点落在 A/B 区间内且在两者所在直线上」，不成立就清掉幽灵、返回空预览，并按「锚点 + A + B」去重提示一次「锚点不在这段选择内」；`ClientRoadRenderer` 的预览调用包一层 `safePreviewPlan()`，捕获 `IllegalArgumentException` 并清预览缓存，同一条消息只记一条日志；`RoadHeightProfile.tryOf` 为 `editSignature` 提供可选纵断面，邻居道路计划不自洽时也不会把正在编辑的预览带崩。`of()` 保持严格，服务端仍把非法计划当缺陷报错。
+- **建成道路改灯距弹出「内部错误，详情见日志」**：控制器面板的灯距/镜像/换档请求走 `handleConfigure`，而它对所有模式都先用载荷里的 A/B 过一遍轴校验。载荷里的 A/B 是绘制器的工作副本——打开另一条路的面板时它仍指向之前那条路，于是这条路的端点被拿去和那条路的轴向比，必然报「cannot change axis」。存档直证也确认计划自身端点自洽（沙洲街为 Z 轴、A/B 共享 X=-588），失败与计划无关。现在只有 `PLAN`（首次规划）使用载荷端点；其余模式一律按 `RoadReplanning.settingsEndpoints(old)` 重建——计划端点，旧档退回首段跨度，并且设置类改动若连计划端点都推不出来就直接提示「请先选端点」、保持计划不变（不再走进按长度建 1 格短桩的分支）。`RoadSelectionClient.bindTo` 同时收紧缓存：只有当缓存对与计划端点**轴不同**时才丢弃（那是过期数据），轴相同的差异仍算玩家未完成的手选。
+- **15 条玩家可见的失败原因统一降级成「内部错误」**：`RoadReasons` 只登记了 47 条精确文案，改灯距、交叉面板、生成与派单等路径的英文原因不在表内，`RoadNotices.reason` 一律返回 `reason.internal`，玩家与排查都拿不到真实原因。本次补 20 条（15 条玩家可见 + 5 条几何不变量），并把 `no_unit` 的登记文案从已不再抛出的 `…style, variant and width.` 改成实际抛出的 `…series, style and width.`；中英语言文件各补 14 个键（13 条原因 + 选点提示）。
+
+- **首次选完 A/B 后幽灵整条横向偏一格**：幽灵按 `blueprintAnchor - primaryOffset` 摆放，而生成跑在 `geometrySnapshot` 的副本上。`BlueprintAnchor.bind` 首次会把主格从锚点标记移到控制器保留格（镜像时再移到另一侧），这个移动只落在副本上；回复里的 `origin` 仍取调用方计划上的旧主格，于是整条幽灵偏移一个绑定位移——宽度 4 的南北向路向西偏一格，开镜像后再偏一格且方向相反。第二次选点之所以恢复正常，是因为那时计划上已经记下了新主格，`bind` 不再迁移。现在 `RoadJointWork.singlePreview` 与 `preview` 在返回前用 `adoptFrame` 把副本的主格写回调用方，`origin` 与图片的 `primaryOffset` 始终同源。
+
+### 文档
+
+- `docs/代码结构与机制.md`：更新版本行，补 `ClientRoadRenderer` 的渲染兜底、`ClientRoadPreview` 的锚点校验、`RoadSelectionClient` 的缓存失效条件、`Network.handleConfigure` 的端点来源、`RoadHeightProfile.tryOf`、`RoadReasons` 的条目数量，以及幽灵摆放主格的归属（`adoptFrame`）。
+- `docs/阡陌纵横-实现进度.md`：版本行改为 1.0.0-fix.2，第 4 节替换为本批未关闭项与 T73–T79，第 5 节补「预览与校验」四条长期经验。
+- B2：`docs/阡陌纵横-设计文档.md` 更新结构包目录树与命名表（初始蓝图、道路命名不变、挖填、台账）；`docs/代码结构与机制.md` 更新 `CustomRoadPack`（新路径与迁移）、`RoadAnchorSurvivalHandler`（认 `anchor`）、`RoadNames`（4 字母的作用）、`TerrainOrders`（命名、台账、`prune`、清理）、`RoadManager`（`terrain` 表）、`Config`（TTL）；`README.md` / `README.en.md` 说明选区名与保管天数。
+
+### 验证
+
+- 构建通过（产物 `888,192 B` / sha256 `200B52A92794…` / md5 `02a97eec31c7c7cae4e1506c418bdddc`，协议 19 未变）；`tests/run.ps1` 35 个程序 3854 条断言全绿（`B1Regression` 49 条、`BlueprintNamingRegression` 12 条、`TerrainLedgerRegression` 23 条），`export_road_units.py --verify` 21 份单元全绿；`check_lang.py` 313/313，引用 213。
+- 部署：dist / 客户端 / 服务端三处同哈希，两端只留 `rp_crossroads-1.0.0-fix.2.jar`。
+- 游戏内验收（2026-11-30）：T73/T74/T75/T77–T79 通过；T76 作废（本机已无 0.3.3 前旧档，该分支由回归覆盖）。验收中发现并修掉幽灵横向偏移（见上一条），补修后重新构建、回归并重测 T78/T79。
+- B2 游戏内验收（2026-12-01）：T78/T79/T80/T97/T99/T109–T111 通过；T98 首测失败（同选区重派被原版删重吞掉旧工单），按「写盘前拒单」修复后复测通过；T100 不适用（4 字母保留，不会撞名）。遗留：绘制器不持久化挖填模式（T108）、创造即时建造后蓝图只等 TTL 清理。
+
 ## 1.0.0-fix.1 — 2026-11-27 生存模式取角与重复派单修复
 
 ### 修复

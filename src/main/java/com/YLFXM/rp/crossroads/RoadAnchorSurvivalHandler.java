@@ -72,7 +72,7 @@ public final class RoadAnchorSurvivalHandler implements ISurvivalBlueprintHandle
         // vanilla decoration blueprint and every generated road blueprint.
         // Restrict this handler to the initial anchor blueprint we ship.
         return CustomRoadPack.isOurs(blueprint.getPackName())
-                && "road".equals(blueprint.getFileName())
+                && "anchor".equals(blueprint.getFileName())
                 && blueprint.getFilePath() != null
                 && blueprint.getFilePath().toString().replace('\\', '/')
                         .endsWith("initial");

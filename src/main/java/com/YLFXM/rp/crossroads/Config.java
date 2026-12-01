@@ -59,6 +59,12 @@ public final class Config {
             .comment("Maximum volume of one terrain dig/fill work order.")
             .defineInRange("maxTerrainOrderVolume", 32768, 64, 1048576);
 
+    private static final ModConfigSpec.IntValue TERRAIN_BLUEPRINT_TTL_DAYS = BUILDER
+            .comment("Days a dig/fill blueprint nobody ordered is kept before it is cleaned up.",
+                    "Counted in level days; the file is removed once currentDay - createdDay > this.",
+                    "0 keeps them forever.")
+            .defineInRange("terrainBlueprintTtlDays", 7, 0, 365);
+
     private static final ModConfigSpec.BooleanValue DEBUG_LOG = BUILDER
             .comment("Log road plan/AABB generation details.")
             .define("debugLog", false);
@@ -95,6 +101,14 @@ public final class Config {
 
     public static int maxTerrainOrderVolume() {
         return MAX_TERRAIN_ORDER_VOLUME.get();
+    }
+
+    /** Days an unordered dig/fill blueprint survives; {@code 0} means never expire. */
+    public static int terrainBlueprintTtlDays() {
+        // Same guard as the other accessors: the regression harness runs without a
+        // loaded config, and expiry must not throw there.
+        if (!SPEC.isLoaded()) return (Integer) TERRAIN_BLUEPRINT_TTL_DAYS.getDefault();
+        return TERRAIN_BLUEPRINT_TTL_DAYS.get();
     }
 
     private Config() {

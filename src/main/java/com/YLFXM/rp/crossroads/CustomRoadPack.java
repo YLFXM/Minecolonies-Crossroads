@@ -77,11 +77,26 @@ public final class CustomRoadPack {
     }
     /** Style pack the road units are authored against, and the safe default pick. */
     public static final String STYLE_PACK = "Minecolonies Original";
-    private static final String BLUEPRINT_PATH = "initial/road.blueprint";
+    /**
+     * Initial "place an anchor" blueprint: the cells the player puts down before a
+     * road exists. Named {@code anchor} since 1.0.0-fix.2 - the build tool shows
+     * the file name verbatim, and "road" read like a finished road.
+     */
+    private static final String BLUEPRINT_PATH = "initial/anchor.blueprint";
+    /**
+     * Pre-1.0.0-fix.2 name of {@link #BLUEPRINT_PATH}. Only ever deleted, never
+     * written or accepted: a save that still carries it is migrated on install.
+     */
+    private static final String LEGACY_BLUEPRINT_PATH = "initial/road.blueprint";
 
     @SubscribeEvent
     public static void onServerStarted(final ServerStartedEvent event) {
-        install(event.getServer());
+        final long version = install(event.getServer());
+        // Dig/fill blueprints outlive the session now; rebuild the pending
+        // selections from the ledger before anybody opens the tool.
+        if (version >= 0) {
+            com.YLFXM.rp.crossroads.road.TerrainOrders.restore(event.getServer(), version);
+        }
         // Re-derive generated/ from the snapshots: it must contain exactly the
         // blueprints of roads that are still being built. Without this a crash
         // between "road finished" and "file removed" would leave that blueprint
@@ -538,13 +553,19 @@ public final class CustomRoadPack {
             // Always refresh the tiny generated blueprint so older tests do not
             // keep the previous top-mounted controller layout.
             writeControllerBlueprint(blueprintPath, server.registryAccess());
+            // 1.0.0-fix.2 renamed the initial blueprint. The old file is not a second
+            // copy of the same thing: the build tool lists it as its own entry, so
+            // leaving it would show both "anchor" and a stale "road". Removing it
+            // also moves the content hash; the revision bump makes every client that
+            // still holds the old pack fetch this one.
+            final boolean migrated = deleteLegacyBlueprint(packRoot);
             seedUnits(packRoot);
 
             // The pack version follows only the shipped blueprint (see
             // contentVersion): generated/ is per-road and must not move it, or
             // every road completion would invalidate every client's copy.
             final Path packJson = packRoot.resolve("pack.json");
-            final int revision = storedRevision(packJson) + (revisionBump ? 1 : 0);
+            final int revision = storedRevision(packJson) + ((revisionBump || migrated) ? 1 : 0);
             final long version = packVersion(contentVersion(packRoot), revision);
             final boolean unchanged = storedVersion(packJson) == version;
             if (!unchanged) {
@@ -643,7 +664,7 @@ public final class CustomRoadPack {
      * build tool's pack list until the whole pack was re-sent.</p>
      *
      * <p>Hashes file names and <em>contents</em>, not timestamps: {@link #install}
-     * rewrites {@code initial/road.blueprint} on every call, so a timestamp-based
+     * rewrites {@code initial/anchor.blueprint} on every call, so a timestamp-based
      * version would change on every install. {@code pack.json} is excluded so
      * writing it cannot feed back into the hash.</p>
      */
@@ -742,6 +763,30 @@ public final class CustomRoadPack {
         }
     }
 
+    /**
+     * Deletes the pre-1.0.0-fix.2 initial blueprint, if this save still has one.
+     *
+     * <p>A failure here is not fatal: the new file is already on disk and the old
+     * one is inert. It only means the build tool keeps listing a stale entry, so a
+     * WARN is the right level.</p>
+     *
+     * @return true when a legacy file was actually removed (the pack revision has
+     *         to move then, so clients holding the old pack re-fetch)
+     */
+    private static boolean deleteLegacyBlueprint(final Path packRoot) {
+        final Path legacy = packRoot.resolve(LEGACY_BLUEPRINT_PATH);
+        try {
+            if (!Files.deleteIfExists(legacy)) {
+                return false;
+            }
+            Crossroads.LOGGER.info("Removed legacy initial blueprint {}", legacy);
+            return true;
+        } catch (final IOException ex) {
+            Crossroads.LOGGER.warn("Could not remove legacy initial blueprint {}", legacy, ex);
+            return false;
+        }
+    }
+
     private static void writeControllerBlueprint(final Path path, final RegistryAccess registryAccess)
             throws IOException {
         final BlockState anchor = com.YLFXM.rp.crossroads.road.common.RoadBlocks
@@ -765,7 +810,7 @@ public final class CustomRoadPack {
         blueprint.setCachePrimaryOffset(BlockPos.ZERO);
         blueprint.setPackName(PACK_NAME);
         blueprint.setFilePath(Path.of("initial"));
-        blueprint.setFileName("road");
+        blueprint.setFileName("anchor");
 
         final CompoundTag te = new CompoundTag();
         te.putString("id", "minecolonies:decorationcontroller");
@@ -775,7 +820,7 @@ public final class CustomRoadPack {
         final CompoundTag provider = new CompoundTag();
         provider.putString("pack", PACK_NAME);
         provider.putString("path", BLUEPRINT_PATH);
-        provider.putString("schematicName", "road");
+        provider.putString("schematicName", "anchor");
         provider.put("corner1", NbtUtils.writeBlockPos(new BlockPos(0, 0, 0)));
         provider.put("corner2", NbtUtils.writeBlockPos(new BlockPos(1, 0, 0)));
         te.put("blueprintDataProvider", provider);

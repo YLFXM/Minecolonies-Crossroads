@@ -105,7 +105,22 @@ public final class RoadJointWork {
         var resolved=targets(level,null,primary,false);var images=images(level,resolved.models(),primary.id(),reserve,false);
         proposed.planning().crossingIssue(primary.planning().crossingIssue());
         var display=new LinkedHashMap<>(resolved.models());resolved.readOnly().forEach(display::remove);
-        return ghostProjection(level,primary,display,images.raw(),images.targets());
+        var ghost=ghostProjection(level,primary,display,images.raw(),images.targets());
+        adoptFrame(proposed,primary);
+        return ghost;
+    }
+    /**
+     * Copies the frame the generated image was authored against onto the caller's plan.
+     *
+     * <p>The ghost is positioned as {@code blueprintAnchor - primaryOffset}, and the caller
+     * reads {@link BlueprintCells#blueprintAnchor(RoadPlan)} to get that anchor. Generation runs
+     * on a snapshot, so a first bind of a draft (anchor marker to the controller's reserved
+     * cell) or a mirror flip (reserved cell changes side) moved the frame on the snapshot only:
+     * the caller kept the previous cell and the ghost landed exactly one binding delta away -
+     * one cell towards the body on the first bind, two after a flip.</p>
+     */
+    static void adoptFrame(RoadPlan proposed,RoadPlan used) {
+        if(used.blueprintAnchor()!=null)proposed.setBlueprintAnchor(used.blueprintAnchor());
     }
     static Blueprint ghostProjection(ServerLevel level,RoadPlan primary,Map<UUID,RoadPlan> models,Map<UUID,Blueprint> raw,Map<UUID,Blueprint> targets) {
         return ghostProjection(primary,models,raw,targets,level.registryAccess(),
@@ -229,7 +244,9 @@ public final class RoadJointWork {
                 if(!skip(visible.state()) && !visible.state().isAir())putPreview(cells,pos,visible);
             }
         }
-        return volume(level,primary,cells,true);
+        var ghost=volume(level,primary,cells,true);
+        adoptFrame(proposed,primary);
+        return ghost;
     }
     public static Prepared prepare(ServerLevel level,ServerPlayer player,RoadPlan primary) {
         var authorized=RoadCrossingConsent.prepare(level,player,primary);

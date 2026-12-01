@@ -59,17 +59,39 @@ public final class RoadSelectionClient {
             roadId = plan.id(); dimension = dim;
             mirror = plan.mirror();
             final Selection previous = saved.get(new Key(dim, roadId));
-            if (previous != null) {
+            if (previous != null && !offAxis(previous, plan)) {
                 a = previous.a(); b = previous.b(); mirror = previous.mirror();
             } else if (plan.hasEndpoints()) {
                 // DRAFT geometry saved by settings/row edits is just as real as
                 // confirmed geometry. A local partial/cleared selection wins.
+                //
+                // A cached pair that describes another axis is not "the player's
+                // unfinished selection" - it is a leftover from when this road or
+                // another one ran the other way, and keeping it made every settings
+                // change for this road fail validation. The plan's own pair wins then.
                 a = plan.endpointA(); b = plan.endpointB();
             }
             remember();
             ClientRoadPreviewRenderer.clear();
         }
         controllerPos = plan.controllerPos();
+    }
+
+    /**
+     * Whether a cached pair contradicts the plan's own endpoints.
+     *
+     * <p>Only an axis contradiction counts. Same-axis differences are the player's
+     * own unfinished pick and must survive (that is what the working copy is for);
+     * a pair that runs along the other axis cannot be completed into this road at
+     * all, so it is discarded instead of being sent to the server forever.</p>
+     */
+    private static boolean offAxis(final Selection cached, final com.YLFXM.rp.crossroads.road.RoadPlan plan) {
+        if (plan == null || !plan.hasEndpoints() || cached == null) return false;
+        final net.minecraft.core.Direction.Axis mine =
+                com.YLFXM.rp.crossroads.road.common.RoadAxisMath.pairAxis(cached.a(), cached.b());
+        final net.minecraft.core.Direction.Axis theirs =
+                com.YLFXM.rp.crossroads.road.common.RoadAxisMath.pairAxis(plan.endpointA(), plan.endpointB());
+        return mine != null && theirs != null && mine != theirs;
     }
 
     public static void removed(final java.util.UUID id) {

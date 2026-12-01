@@ -72,6 +72,28 @@ public final class RoadReplanning {
                 ? point.getZ() == plan.anchorPos().getZ() : point.getX() == plan.anchorPos().getX());
     }
 
+    /**
+     * Endpoints a settings-only change must rebuild from.
+     *
+     * <p>The controller panel sends the Wand's working copy as A/B, and that copy may
+     * describe a different road - validating it against this one is what locked built
+     * roads with "cannot change axis". A settings change rewrites this plan's own
+     * geometry and needs no selection at all, so it takes the plan's own pair and, for
+     * plans saved before endpoints existed, the span of its segment.</p>
+     *
+     * @return {@code {a, b}}, or {@code null} when the plan records neither
+     */
+    public static BlockPos[] settingsEndpoints(final RoadPlan plan) {
+        if (plan == null) return null;
+        if (plan.hasEndpoints()) return new BlockPos[]{plan.endpointA(), plan.endpointB()};
+        if (plan.segments().isEmpty()) return null;
+        final RoadSegment segment = plan.segments().get(0);
+        final int y = segment.start().getY();
+        return new BlockPos[]{
+                new BlockPos(segment.start().getX(), y, segment.start().getZ()),
+                new BlockPos(segment.endX(), y, segment.endZ())};
+    }
+
     public static void validate(final RoadPlan old, final BlockPos a, final BlockPos b) {
         if (RoadRules.canCreate(old)) return;
         if (a == null || b == null) throw new IllegalArgumentException("Select two endpoints first.");
